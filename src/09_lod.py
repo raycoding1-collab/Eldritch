@@ -71,7 +71,10 @@ for r_ in RR: V+=[(r_*np.cos(x),r_*np.sin(x),np.sqrt(max(1-r_*r_,0))) for x in g
 F=[(0,1+k,1+(k+1)%64) for k in range(64)]+[(1+j*64+k,1+(j+1)*64+k,1+(j+1)*64+(k+1)%64,1+j*64+(k+1)%64) for j in range(len(RR)-1) for k in range(64)]
 o=newmesh('web_eye',V,F); o.matrix_world=e.matrix_world.copy(); o.data.materials.append(e.data.materials[0]); u=o.data.uv_layers.new(name='UVMap'); li=np.empty(len(o.data.loops),np.int32); o.data.loops.foreach_get('vertex_index',li); u.data.foreach_set('uv',(np.array(V)[li][:,:2]*.48+.5).astype(np.float32).ravel())
 # ---- blanket
-bl=decimate(D['blanket'],'web_blanket',.032); u=bl.data.uv_layers.active; a=np.empty(len(u.data)*2,np.float32); u.data.foreach_get('uv',a); a=a.reshape(-1,2); a=(a-a.min(0))/(a.max(0)-a.min(0))*.99+.005; u.data.foreach_set('uv',a.ravel()); say('blanket uv')
+def topsheet(o):
+    """the solidified wool shares its uvs top and bottom; only the top is ever seen, so keep the faces whose uv winding matches the upward ones"""
+    me=o.data; n=len(me.polygons); u=np.empty(n*6,np.float32); me.uv_layers.active.data.foreach_get('uv',u); u=u.reshape(n,3,2); ar=np.cross(u[:,1]-u[:,0],u[:,2]-u[:,0]); nz=np.empty(n*3,np.float32); me.polygons.foreach_get('normal',nz); nz=nz.reshape(-1,3)[:,2]; s=np.sign((ar*nz).sum()); keep_faces(o,(ar*s>1e-9)); say('blanket top',int((ar*s>1e-9).sum()),'of',n)
+bl=decimate(D['blanket'],'web_blanket',.032); u=bl.data.uv_layers.active; a=np.empty(len(u.data)*2,np.float32); u.data.foreach_get('uv',a); a=a.reshape(-1,2); a=(a-a.min(0))/(a.max(0)-a.min(0))*.99+.005; u.data.foreach_set('uv',a.ravel()); topsheet(bl)
 # ---- room: freeze modifiers, one combined mesh per atlas; atlas UVs are copied back onto the originals so their object-space shaders can be baked
 SHELL=('wall_','ceiling','board','cornice','skirt'); skip=('pane','lamp_shade','curtain','blanket'); room=[o for o in D if o.type=='MESH' and o.name not in W.objects and o.users_collection[0].name!='CREATURE' and not o.name.startswith(skip)]
 sel(room); bpy.ops.object.convert(target='MESH')
@@ -92,6 +95,8 @@ def combine(name,obs,margin):
         for p in me.polygons:
             q=li[p.loop_start:p.loop_start+p.loop_total]; vs=v[q]; c_=vs.mean(0); nn=Vector(np.array(p.normal)@Ri.T).normalized(); L=np.arange(p.loop_start,p.loop_start+p.loop_total)+l0
             look=lambda m: seen(Vector(c_),m) or (p.area>2e-4 and any(seen(Vector(c_*.12+x*.88),m) for x in vs))
+            if o.name.startswith('peel'):                                   # curls of paper show both faces: bake the one seen from the bed
+                h=Vector((.03,-.06,1.15))-Vector(c_); front=h.dot(nn)>0 if not sc.ray_cast(dg,Vector(c_)+nn*(.003 if h.dot(nn)>0 else -.003),h.normalized(),distance=h.length-.01)[0] else look(nn); ok1=front; look=lambda m,ok1=ok1,nn=nn: ok1 if m is nn else True
             if look(nn): F.append((q+n0).tolist()); K+=L.tolist()
             elif look(-nn): F.append((q[::-1]+n0).tolist()); K+=L[::-1].tolist(); n[p.loop_start:p.loop_start+p.loop_total]*=-1; fz+=1
         l0+=len(me.loops)

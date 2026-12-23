@@ -6,20 +6,24 @@ const $ = s => document.querySelector(s), canvas = $('#c'), calm = matchMedia('(
 const small = matchMedia('(pointer:coarse)').matches || Math.min(screen.width, screen.height) < 700, Q = new URLSearchParams(location.search);
 const b2t = (x, y, z) => new THREE.Vector3(x, z, -y);           // Blender axes -> three.js axes
 
+addEventListener('unhandledrejection', () => fail());
+
 /* ---------- loading, with real progress ---------- */
 let got = 0, need = 1; const tell = () => { const p = Math.min(got / need, 1); $('#line b').style.width = p * 100 + '%'; $('#msg').textContent = `${Math.round(p * 100)}% of ${(need / 1e6).toFixed(0)} MB`; };
 async function bytes(url) { const r = await fetch(url); if (!r.ok) throw Error(url + ' ' + r.status); if (!r.body) { const b = await r.arrayBuffer(); got += b.byteLength; tell(); return b; }
   const rd = r.body.getReader(), out = []; let n = 0; for (;;) { const { done, value } = await rd.read(); if (done) break; out.push(value); n += value.length; got += value.length; tell(); } const u = new Uint8Array(n); let k = 0; for (const c of out) { u.set(c, k); k += c.length; } return u.buffer; }
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' }); renderer.outputColorSpace = THREE.LinearSRGBColorSpace; renderer.toneMapping = THREE.NoToneMapping; renderer.autoClear = false;
+function fail() { $('#msg').textContent = 'The room did not load. Reload the page to try again.'; } addEventListener('error', fail);
 const man = JSON.parse(new TextDecoder().decode(await bytes('data/scene.json'))); need = man.total; tell();
 async function tex(name, srgb) {
   const buf = await bytes(`data/${name}.jpg`), size = man.tex[name], lim = small ? 2048 : 8192, o = { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }; if (name !== 'env' && size > lim) o.resizeWidth = o.resizeHeight = lim, o.resizeQuality = 'high';
   const bmp = await createImageBitmap(new Blob([buf], { type: 'image/jpeg' }), o), t = new THREE.Texture(bmp); t.flipY = false; t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.anisotropy = name.endsWith('col') ? 8 : 4; t.generateMipmaps = name !== 'env'; t.minFilter = name === 'env' ? THREE.LinearFilter : THREE.LinearMipmapLinearFilter; if (name === 'env') t.wrapS = THREE.RepeatWrapping; t.needsUpdate = true; return t; }
-const names = Object.keys(man.tex), T = {}; const [bin] = await Promise.all([bytes('data/scene.bin'), ...names.map(async n => { T[n] = await tex(n, n.endsWith('_col')); })]);
+const names = Object.keys(man.tex), T = {}; const geometry = async () => { const parts = (await Promise.all([1, 2].map(k => bytes(`data/geometry_${k}.json`)))).flatMap(b => JSON.parse(new TextDecoder().decode(b))), u = new Uint8Array(man.bytes); let k = 0; for (const p of parts) { const s = atob(p); for (let i = 0; i < s.length; i++) u[k++] = s.charCodeAt(i); } return u.buffer; };
+const [bin] = await Promise.all([geometry(), ...names.map(async n => { T[n] = await tex(n, n.endsWith('_col')); })]);
 
 /* ---------- materials ---------- */
 const LAMP = b2t(-1.55, 1.08, .77), MOON = b2t(4.7, 3.65, 1.5), U = {
-  uLamp: { value: 1 }, uMoon: { value: 1 }, uPlain: { value: 0 }, uT: { value: 0 }, uHead: { value: new THREE.Matrix4() }, uBreath: { value: 0 }, uLampP: { value: LAMP }, uMoonP: { value: MOON }, uEnv: { value: T.env }, uDil: { value: 1 }, uGaze: { value: new THREE.Vector3() } };
+  uLamp: { value: 1 }, uMoon: { value: .8 }, uPlain: { value: 0 }, uT: { value: 0 }, uHead: { value: new THREE.Matrix4() }, uBreath: { value: 0 }, uLampP: { value: LAMP }, uMoonP: { value: MOON }, uEnv: { value: T.env }, uDil: { value: 1 }, uGaze: { value: new THREE.Vector3() } };
 const VS = `precision highp float; precision highp int;
 in vec4 position; in vec4 normal; in vec2 uv; in vec4 lamp; in vec4 moon; in vec4 alb;
 uniform mat4 modelMatrix,viewMatrix,projectionMatrix,uHead; uniform vec3 uLo,uSz; uniform float uLm,uMm,uBreath,uGam;
@@ -48,7 +52,7 @@ void main(){ vec3 V=normalize(cameraPosition-vP),Ng=normalize(vN); if(dot(Ng,V)<
  float g=smoothstep(.40,.62,fbm(vP*vec3(5.)+3.)),s=smoothstep(.45,.7,fbm(vP*vec3(9.,2.2,9.))); o=vec4(vec3(.42,.60,1.)*(mix(.012,.62,g)+s*.10)*uMoon,1.); return;
 #endif
 #ifdef SHADE
- float gl=.55+.45*fbm(vP*vec3(9.)); o=vec4(mix(vec3(1.,.42,.12),vec3(1.,.62,.28),gl)*3.2*gl*uLamp+vec3(.02,.013,.008),1.); return;
+ float gl=.55+.45*fbm(vP*vec3(9.)); o=vec4(mix(vec3(1.,.42,.12),vec3(1.,.62,.28),gl)*1.7*gl*uLamp+vec3(.02,.013,.008),1.); return;
 #endif
 #ifdef MAPS
  al=texture(tC,vU).rgb;
@@ -61,6 +65,9 @@ void main(){ vec3 V=normalize(cameraPosition-vP),Ng=normalize(vN); if(dot(Ng,V)<
 #endif
 #ifdef LM
  El=pow(texture(tL,vU).rgb,vec3(uGam))*uLm; Em=pow(texture(tM,vU).rgb,vec3(uGam))*uMm;
+#endif
+#ifdef LM
+ Em*=1.+4.*smoothstep(-4.45,-5.2,vP.z);   // painted hall walls shine at grazing angles, which a diffuse bake cannot hold
 #endif
 #ifdef EYE
  vec2 p=vU-.5; float R=length(p)/.48; float k=mix(uDil,1.,smoothstep(.02,.44,R)); al=texture(tC,.5+p/mix(1.,k,step(R,.46))).rgb; r=mix(.05,.12,smoothstep(.44,.5,R)); ct=0.; El*=1.25;
@@ -91,7 +98,7 @@ function mesh(name, opt = {}) {
   const m = man.meshes[name]; if (!m) return; const g = new THREE.BufferGeometry(), A = (C, o, n, k, norm) => new THREE.BufferAttribute(new C(bin, o, n * k), k, norm);
   g.setAttribute('position', A(Uint16Array, m.pos, m.nv, 4, true)); g.setAttribute('normal', A(Int8Array, m.nrm, m.nv, 4, true)); g.setIndex(A(Uint32Array, m.idx, m.ni, 1, false)); if (m.uv) g.setAttribute('uv', A(Uint16Array, m.uv, m.nv, 2, true)); if (m.LAMP) g.setAttribute('lamp', A(Uint16Array, m.LAMP.o, m.nv, 4, true)); if (m.MOON) g.setAttribute('moon', A(Uint16Array, m.MOON.o, m.nv, 4, true)); if (m.alb) g.setAttribute('alb', A(Uint8Array, m.alb, m.nv, 4, true));
   g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e3); const d = { ...opt.def }, u = { ...U, uGam: { value: man.gamma }, uLo: { value: new THREE.Vector3(...m.lo) }, uSz: { value: new THREE.Vector3(...m.hi).sub(new THREE.Vector3(...m.lo)) }, uLm: { value: m.LAMP?.mx || 1 }, uMm: { value: m.MOON?.mx || 1 }, uAlb: { value: new THREE.Color(...(opt.alb || [.5, .5, .5])) }, uRough: { value: opt.r ?? .6 }, uCoat: { value: opt.coat || 0 }, uMetal: { value: 0 }, uBump: { value: opt.bump ?? 1 } };
-  if (opt.set) { d.MAPS = 1; u.tC = { value: T[opt.set + '_col'] }; if (T[opt.set + '_orm']) { d.ORM = 1; u.tO = { value: T[opt.set + '_orm'] }; } if (T[opt.set + '_nrm']) { d.NRM = 1; u.tN = { value: T[opt.set + '_nrm'] }; } if (T[opt.set + '_LAMP']) { d.LM = 1; u.tL = { value: T[opt.set + '_LAMP'] }; u.tM = { value: T[opt.set + '_MOON'] }; u.uLm.value = man.light[opt.set + '_LAMP']; u.uMm.value = man.light[opt.set + '_MOON']; } }
+  if (opt.set) { d.MAPS = 1; u.tC = { value: T[opt.set + '_col'] }; if (T[opt.set + '_orm']) { d.ORM = 1; u.tO = { value: T[opt.set + '_orm'] }; } if (T[opt.set + '_nrm']) { d.NRM = 1; u.tN = { value: T[opt.set + '_nrm'] }; } if (T[opt.set + '_LAMP']) { d.LM = 1; u.tL = { value: T[opt.set + '_LAMP'] }; u.tM = { value: T[opt.set + '_MOON'] }; u.uLm.value = man.light[opt.set + '_LAMP'] || 0; u.uMm.value = man.light[opt.set + '_MOON'] || 0; } }
   if (m.alb && !opt.set) d.VALB = 1; const mt = new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: VS, fragmentShader: FS, uniforms: u, defines: d, side: THREE.DoubleSide, transparent: !!opt.blend, depthWrite: !opt.blend }); if (opt.blend) { mt.blending = THREE.CustomBlending; mt.blendSrc = THREE.OneFactor; mt.blendDst = THREE.OneMinusSrcAlphaFactor; }
   const o = new THREE.Mesh(g, mt); o.name = name; o.frustumCulled = false; if (m.mat) { o.matrixAutoUpdate = false; o.matrix.fromArray(m.mat); } (opt.room ? room : creature).add(o); return M[name] = o;
 }
@@ -146,7 +153,7 @@ function creatureStep(t, dt) {
 /* ---------- frame ---------- */
 function draw(t) {
   renderer.setRenderTarget(main); renderer.setClearColor(0x000000, 1); renderer.clear(); renderer.render(scene, cam); let s = main; for (const b of B) { down.uniforms.t.value = s.texture; down.uniforms.px.value.set(1 / s.width, 1 / s.height); quad.material = down; renderer.setRenderTarget(b); renderer.render(qs, qc); s = b; }
-  const f = film.uniforms; f.t.value = main.texture; f.b0.value = B[2].texture; f.b1.value = B[3].texture; f.b2.value = B[4].texture; f.s.value = calm ? 0 : t % 10; f.ev.value = +(Q.get('ev') ?? .35) - .35 * plain; quad.material = film; renderer.setRenderTarget(null); renderer.render(qs, qc); }
+  const f = film.uniforms; f.t.value = main.texture; f.b0.value = B[2].texture; f.b1.value = B[3].texture; f.b2.value = B[4].texture; f.s.value = calm ? 0 : t % 10; f.ev.value = +(Q.get('ev') ?? .3) + .45 * plain; quad.material = film; renderer.setRenderTarget(null); renderer.render(qs, qc); }
 let last = 0, slow = 0, t = 0; function frame(ms) {
   const dt = Math.min((ms - last) / 1000 || .016, .1); last = ms; t += dt; U.uT.value = t;
   if (fly) { fly.k = Math.min(1, fly.k + dt / 2.2); const k = fly.k * fly.k * (3 - 2 * fly.k); cam.position.lerpVectors(fly.p0, fly.p1, k); ctl.target.lerpVectors(fly.t0, fly.t1, k); base = fly.f0 + (fly.f1 - fly.f0) * k; fov(); if (fly.k >= 1) fly = null; }

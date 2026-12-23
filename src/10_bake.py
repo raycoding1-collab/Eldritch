@@ -3,6 +3,8 @@
    light : Cycles irradiance of one light family -> per-vertex (creature) and lightmaps (room)"""
 import sys,os,time; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); from lib import *
 a=sys.argv[sys.argv.index('--')+1:]; t0=time.time(); say=lambda *x: print('BAKE',a[:3],round(time.time()-t0,1),*x,flush=True)
+for i in bpy.data.images:
+    if i.filepath: i.filepath=WORK+'/tex/'+os.path.basename(i.filepath.replace('\\','/')); i.reload()
 D=bpy.data.objects; sc=bpy.context.scene; OUT=WORK+'/web/'; os.makedirs(OUT,exist_ok=True); W=[o for o in bpy.data.collections['WEB'].objects]; sc.render.engine='CYCLES'; sc.cycles.device='CPU'; sc.cycles.use_denoising=False; sc.render.use_persistent_data=True
 def sel(obs,act): bpy.ops.object.select_all(action='DESELECT'); [o.select_set(True) for o in obs]; bpy.context.view_layer.objects.active=act
 def image(n,s,flt=False,nc=True): im=bpy.data.images.new(n,s,s,alpha=False,float_buffer=flt); im.colorspace_settings.name='Non-Color' if nc else 'sRGB'; return im
@@ -39,7 +41,14 @@ if a[0]=='maps':
         lo=D[S2A[0]]; hi=[D[n] for n in S2A[1]]; lm=bpy.data.materials.new('lo'); lm.use_nodes=True; lo.data.materials.clear(); lo.data.materials.append(lm); act=lo; obs=hi+[lo]; tm=[lm]; sm={m for o in hi for m in o.data.materials}
     elif st=='eye': lo=D['web_eye']; obs=[lo]; act=lo; tm=sm=[lo.data.materials[0]]
     else:
-        obs=[D[n] for n in D['web_'+st]['src']]; act=obs[0]; tm=sm=list({m for o in obs for m in o.data.materials if m})
+        obs=[D[n] for n in D['web_'+st]['src']]
+        for o in obs:                                                       # one mesh, one bake: remember each part's own shader coordinates first
+            v=getv(o.data); o.data.attributes.new('objco','FLOAT_VECTOR','POINT').data.foreach_set('vector',v.astype(np.float32).ravel())
+        for m in {m for o in obs for m in o.data.materials if m}:
+            nt=m.node_tree
+            for t in [n for n in nt.nodes if n.type=='TEX_COORD' and n.outputs['Object'].links]:
+                a_=nt.nodes.new('ShaderNodeAttribute'); a_.attribute_name='objco'; [nt.links.new(a_.outputs['Vector'],l.to_socket) for l in list(t.outputs['Object'].links)]
+        sel(obs,obs[0]); bpy.ops.object.join(); obs=[bpy.context.view_layer.objects.active]; me=obs[0].data; me.uv_layers['UVMap'].active_render=True; me.uv_layers.active=me.uv_layers['ATLAS']; act=obs[0]; say('joined',len(me.polygons)); tm=sm=list({m for o in obs for m in o.data.materials if m})
     if st=='head': hi[0].data.flip_normals()      # the head hangs in a mirrored frame; turn the source right side out too
     keep=set(obs)
     for o in D:
@@ -69,14 +78,15 @@ elif a[0]=='light':
     for n in VL+LM:
         o=D[n]; m=(cur if 'curtain' in n else blk if n in('web_hair','web_roots') else room if n in LM else skin).copy(); o.data.materials.clear(); o.data.materials.append(m)
         o.data.attributes.new('E_'+which,'FLOAT_COLOR','POINT') if 'E_'+which not in o.data.attributes else None; o.data.attributes.active_color=o.data.attributes['E_'+which]
-    for n in VL:
+    only=a[4].split(',') if len(a)>4 else VL+LM
+    for n in [n for n in VL if n in only]:
         o=D[n]; o.hide_render=False; sel([o],o); c=n.startswith('web_curtain')
         if c: bpy.ops.object.bake(type='COMBINED',target='VERTEX_COLORS',pass_filter={'DIRECT','INDIRECT','DIFFUSE','TRANSMISSION'})
         else: bpy.ops.object.bake(type='DIFFUSE',target='VERTEX_COLORS',pass_filter={'DIRECT','INDIRECT'})
         q=np.empty(len(o.data.vertices)*4,np.float32); o.data.attributes['E_'+which].data.foreach_get('color',q); np.save(OUT+f'{n}_{which}.npy',q.reshape(-1,4)[:,:3]*(2. if c else 1.)); say(n,q.reshape(-1,4)[:,:3].mean(0).round(4))
         if n=='web_sal': o.hide_render=True
     sc.cycles.samples=max(8,int(spp*.5))
-    for n in LM:
+    for n in [n for n in LM if n in only]:
         o=D[n]; im=image(n,px if n!='web_blanket' else px*2//3,True); target(o.data.materials[0],im); sel([o],o); bpy.ops.object.bake(type='DIFFUSE',target='IMAGE_TEXTURES',pass_filter={'DIRECT','INDIRECT'},margin=6,margin_type='EXTEND',use_clear=False); save(im,f'{n}_{which}')
 elif a[0]=='vcol':          # albedo of the parts that live on vertices
     sc.cycles.samples=16
@@ -91,4 +101,4 @@ elif a[0]=='pano':          # what wet things reflect
     for o in D:
         if o in W or o.users_collection[0].name=='CREATURE': o.hide_render=True
     cd=bpy.data.cameras.new('p'); cd.type='PANO'; cd.panorama_type='EQUIRECTANGULAR'; c=bpy.data.objects.new('p',cd); sc.collection.objects.link(c); c.location=(.05,1.15,1.45); c.rotation_euler=(np.pi/2,0,0); sc.camera=c; cd.clip_start=.02
-    cycles((512,256),96); f=sc.render.image_settings; f.file_format='OPEN_EXR'; f.color_depth='16'; sc.render.filepath=OUT+'pano.exr'; bpy.ops.render.render(write_still=True); say('pano')
+    cycles((512,256),64); f=sc.render.image_settings; f.file_format='OPEN_EXR'; f.color_depth='16'; sc.render.filepath=OUT+'pano.exr'; bpy.ops.render.render(write_still=True); say('pano')

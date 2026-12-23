@@ -17,6 +17,8 @@ if sys.argv[-1]=='glb':
         if alpha<1: p.inputs['Alpha'].default_value=alpha; m.surface_render_method='BLENDED'
         return m
     SPEC=dict(web_head=mat('head','head'),web_body=mat('body','body'),web_rear=mat('rear','rear'),web_mem=mat('membrane',col='ALB',rough=.25,coat=.5),web_teeth=mat('teeth',col='ALB',rough=.24,coat=.4),web_sal=mat('saliva',col=(.9,.9,.85),rough=.03,alpha=.18),web_hair=mat('hair',col=(.012,.009,.008),rough=.3),web_roots=mat('filaments',col='ALB',rough=.26,coat=.5),web_eye=mat('eye','eye',rough=.06),web_shell=mat('room','shell'),web_props=mat('furniture','props'),web_blanket=mat('blanket','blanket',rough=.95),web_curtain0=mat('curtain',col='ALB',rough=.9),web_curtain1=None,web_pane=mat('window',col=(.02,.03,.04),rough=.1,emit=(.10,.15,.24)),web_lamp_shade=mat('lamp_shade',col=(.5,.3,.15),emit=(1.,.5,.2))); SPEC['web_curtain1']=SPEC['web_curtain0']
+    for o in D:
+        if not o.name.startswith('web_'): o.name='src_'+o.name
     for n,m in SPEC.items():
         o=D[n]; me=o.data; me.materials.clear(); me.materials.append(m); f=WORK+f'/web/{n}_ALB.npy'
         for a in [a.name for a in me.attributes if a.name not in('position','UVMap','custom_normal','sharp_face','sharp_edge','material_index') and not a.is_internal]: me.attributes.remove(me.attributes[a])
@@ -27,10 +29,12 @@ if sys.argv[-1]=='glb':
     RM=[D[n[4:]] for n in SPEC if D[n[4:]] not in CR]; rr=bpy.data.objects.new('ROOM',None); bpy.context.scene.collection.objects.link(rr); [setattr(o,'parent',rr) for o in RM]
     kw=dict(export_format='GLB',use_selection=True,export_yup=True,export_apply=False,export_image_format='AUTO',export_vertex_color='MATERIAL',export_animations=False,export_skins=False,export_morph=False)
     def go(path,obs): bpy.ops.object.select_all(action='DESELECT'); [o.select_set(True) for o in obs]; bpy.context.view_layer.objects.active=obs[0]; bpy.ops.export_scene.gltf(filepath=OUT+path,**kw); print('EXPORT',path,round(os.path.getsize(OUT+path)/1e6,1),'MB',flush=True)
-    go('eldritch_creature.glb',[root]+CR); go('eldritch_scene.glb',[root,rr]+CR+RM+[D['LAMP'],D['HERO']],) if False else go('eldritch_scene.glb',[root,rr]+CR+RM)
+    go('eldritch_creature.glb',[root]+CR); go('eldritch_scene.glb',[root,rr]+CR+RM)
 else:
     TX=OUT+'textures/'; os.makedirs(TX,exist_ok=True)
     for i in bpy.data.images:
         if not i.filepath: continue
         b=os.path.splitext(os.path.basename(bpy.path.abspath(i.filepath)))[0]; assert os.path.exists(TX+b+'.jpg'),b; i.filepath=TX+b+'.jpg'
+    me=D['shell_a'].data; h=np.empty(len(me.vertices),np.float32); me.attributes['head'].data.foreach_get('value',h); n=np.empty(len(me.loops),np.int32); me.loops.foreach_get('vertex_index',n); q=h[n].reshape(-1,4).mean(1)>.45 if len(n)==4*len(me.polygons) else None
+    [p.flip() for p,k in zip(me.polygons,q) if k]; me.update(); [D[o].data.flip_normals() for o in('throat_tooth','throat_sal','throat_mem')]       # the head hangs in a mirrored frame: turn its faces right side out
     bpy.data.orphans_purge(do_recursive=True); p=OUT+'eldritch.blend'; bpy.ops.wm.save_as_mainfile(filepath=p,compress=True); bpy.ops.file.make_paths_relative(); bpy.ops.wm.save_mainfile(compress=True); print('EXPORT blend',round(os.path.getsize(p)/1e6,1),'MB')

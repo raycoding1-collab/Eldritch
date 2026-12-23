@@ -2,7 +2,7 @@
 import bpy, numpy as np, math, os, sys
 from mathutils import Vector, Matrix, Euler
 HBM=os.environ.get('ELD_HBM','/opt/assets/hbm/human-base-meshes-bundle-v1.4.1/human_base_meshes_bundle.blend')
-WORK=os.environ.get('ELD_WORK',os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),'.work'))
+WORK=os.path.realpath(os.environ.get('ELD_WORK',os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),'.work')))
 
 def reset():
     bpy.ops.wm.read_factory_settings(use_empty=True)

@@ -1,6 +1,6 @@
 """.work/web/*.npz|npy -> viewer/data : one quantised geometry blob, JPEG textures, light maps, AgX look-up table.   python3 src/12_pack.py"""
 import numpy as np, os, json, glob
-from PIL import Image; from scipy import sparse, ndimage as ndi
+from PIL import Image,ImageFile; ImageFile.MAXBLOCK=2**27; from scipy import sparse, ndimage as ndi
 R=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); W=os.environ.get('ELD_WORK',R+'/.work'); I=W+'/web/'; O=R+'/viewer/data/'; os.makedirs(O,exist_ok=True)
 blob=bytearray(); man=dict(meshes={},tex={},light={})
 def put(a):
@@ -35,12 +35,15 @@ def jpg(a,n,size,q,sub=0,srgb=False):
     if im.size[0]!=size: im=im.resize((size,size),Image.LANCZOS)
     im.save(O+n+'.jpg',quality=q,subsampling=sub,optimize=True); man['tex'][n]=size; print(n,size,round(os.path.getsize(O+n+'.jpg')/1e6,2),'MB')
 from concurrent.futures import ThreadPoolExecutor
-SZ=dict(head=(2048,1024,2048),body=(4096,1024,4096),rear=(2048,1024,2048),blanket=(2048,512,2048),shell=(4096,2048,2048),props=(3072,1024,2048),eye=(1024,0,0))
+SZ=dict(head=(2048,1024,2048),body=(4096,1024,3072),rear=(2048,1024,2048),blanket=(2048,512,2048),shell=(4096,2048,2048),props=(3072,1024,2048),eye=(1024,0,0))
 def one(s):
-    for k,z,q,sub in zip(('col','orm','nrm'),SZ[s],(88,85,90),(2,0,0)):
+    for k,z,q,sub in zip(('col','orm','nrm'),SZ[s],(88,85,86),(2,0,0)):
         f=I+f'{s}_{k}.npy'
         if z and os.path.exists(f): jpg(np.load(f),f'{s}_{k}',z,q,sub,k=='col')
 with ThreadPoolExecutor(2) as ex: list(ex.map(one,SZ))
+os.makedirs(W+'/glbtex',exist_ok=True)                                  # glTF wants roughness in green, metal in blue
+for s in SZ:
+    if os.path.exists(I+s+'_orm.npy'): a=np.load(I+s+'_orm.npy').astype(np.float32); im=Image.fromarray((np.stack([np.ones_like(a[...,0]),a[...,0],a[...,1]],-1).clip(0,1)*255).astype(np.uint8)); z=min(2048,im.size[0]); im.resize((z,z),Image.LANCZOS).save(W+f'/glbtex/{s}_mr.jpg',quality=86)
 def bilateral(a,it=2):                                                 # path-tracing noise off the light maps, shadows kept
     a=np.maximum(a.astype(np.float32),0); cov=(a.sum(-1,keepdims=True)>0).astype(np.float32); g=(a+1e-5)**(1/3)
     for _ in range(it):
@@ -65,4 +68,8 @@ if os.path.exists(I+'pano.exr'):
 # exact Blender view transform (AgX, Medium High Contrast) as a 40^3 table over a log2 shaper
 import PyOpenColorIO as ocio
 g=__import__('importlib').util; sp=g.spec_from_file_location('gr',R+'/src/08_grade.py'); gr=g.module_from_spec(sp); sp.loader.exec_module(gr); K=40; x=2**np.linspace(-13,5,K)-2**-13; B,Gg,Rr=np.meshgrid(x,x,x,indexing='ij'); lut=gr.view(np.stack([Rr,Gg,B],-1).reshape(1,-1,3)).reshape(-1,3); man['lut']=dict(o=put(np.concatenate([np.round(lut*255),np.full((K**3,1),255)],1).astype(np.uint8)),n=K,a=-13,b=5)
-man['gamma']=GAM; open(O+'scene.bin','wb').write(bytes(blob)); man['total']=len(blob)+sum(os.path.getsize(q) for q in glob.glob(O+'*.jpg')); json.dump(man,open(O+'scene.json','w'),separators=(',',':')); print('bin',round(len(blob)/1e6,1),'MB; total',round(sum(os.path.getsize(q) for q in glob.glob(O+'*'))/1e6,1),'MB')
+man['gamma']=GAM; man['bytes']=len(blob); import base64
+# geometry travels as base64 lines in two JSON files: hosts that refuse raw binaries still serve those
+rows=[base64.b64encode(bytes(blob[k:k+49152])).decode() for k in range(0,len(blob),49152)]; h=len(rows)//2+1
+for k,q in((1,rows[:h]),(2,rows[h:])): open(O+f'geometry_{k}.json','w').write('[\n'+',\n'.join(f'"{x}"' for x in q)+'\n]')
+man['total']=sum(os.path.getsize(q) for q in glob.glob(O+'*') if not q.endswith('scene.json')); json.dump(man,open(O+'scene.json','w'),separators=(',',':')); print('geometry',round(len(blob)/1e6,1),'MB; total',round(man['total']/1e6,1),'MB')
